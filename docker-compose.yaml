@@ -1,0 +1,70 @@
+services:
+  # Shared PostgreSQL instance. Temporal auto-setup creates and migrates the
+  # `temporal` and `temporal_visibility` databases inside it on first boot.
+  # `app_db` remains available for your own application data.
+  postgres:
+    image: postgres:16
+    container_name: postgres-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: app_db
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Temporal Server (auto-setup image: creates schema + runs migrations against
+  # PostgreSQL, then starts the frontend on :7233).
+  temporal:
+    image: temporalio/auto-setup:1.29.1
+    container_name: temporal
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DB=postgres12              # SQL plugin name; works for PostgreSQL 12-16
+      - DB_PORT=5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PWD=postgres
+      - POSTGRES_SEEDS=postgres    # hostname of the postgres service above
+      - DYNAMIC_CONFIG_FILE_PATH=config/dynamicconfig/development-sql.yaml
+    ports:
+      - '7233:7233'               # gRPC frontend consumed by workers/clients
+    volumes:
+      - ./dynamicconfig:/etc/temporal/config/dynamicconfig
+
+  # CLI / admin container (tctl + temporal CLI) for poking at the cluster.
+  temporal-admin-tools:
+    image: temporalio/admin-tools:1.29.1-tctl-1.18.4-cli-1.5.0
+    container_name: temporal-admin-tools
+    depends_on:
+      - temporal
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CLI_ADDRESS=temporal:7233
+    stdin_open: true
+    tty: true
+
+  # Web UI.
+  temporal-ui:
+    image: temporalio/ui:2.34.0
+    container_name: temporal-ui
+    restart: unless-stopped
+    depends_on:
+      - temporal
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CORS_ORIGINS=http://localhost:3000
+    ports:
+      - '8080:8080'               # http://localhost:8080
+
+volumes:
+  postgres_data:
